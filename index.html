@@ -605,9 +605,59 @@
       document.getElementById('tenantSelect').value = state.tenant;
     }
 
+    let liveClockTimer = null;
+
+    function getTodayISO() {
+      const d = new Date();
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function getNowTimeHM() {
+      const d = new Date();
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+
+    function getNowTimeHMS() {
+      const d = new Date();
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+    }
+
+    function formatIndoDate(iso) {
+      if (!iso) return '-';
+      try {
+        const d = new Date(iso + 'T00:00:00');
+        return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+      } catch (e) {
+        return iso;
+      }
+    }
+
+    function startLiveAttendanceClock() {
+      if (liveClockTimer) { clearInterval(liveClockTimer); liveClockTimer = null; }
+      const tick = () => {
+        const timeEl = document.getElementById('liveClockTime');
+        const dateEl = document.getElementById('liveClockDate');
+        if (!timeEl) {
+          if (liveClockTimer) { clearInterval(liveClockTimer); liveClockTimer = null; }
+          return;
+        }
+        const now = new Date();
+        timeEl.textContent = getNowTimeHMS() + ' WIB';
+        if (dateEl) {
+          dateEl.textContent = now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+        }
+      };
+      tick();
+      liveClockTimer = setInterval(tick, 1000);
+    }
+
     function destroyCharts() {
       Object.values(chartInstances).forEach(c => { try { c.destroy(); } catch (e) {} });
       chartInstances = {};
+      if (liveClockTimer) { clearInterval(liveClockTimer); liveClockTimer = null; }
     }
 
     function render() {
@@ -619,7 +669,7 @@
         case 'dashboard': main.innerHTML = renderDashboard(); initDashboardCharts(); break;
         case 'athletes': main.innerHTML = renderAthletes(); break;
         case 'register': main.innerHTML = renderRegister(); break;
-        case 'attendance': main.innerHTML = renderAttendance(); break;
+        case 'attendance': main.innerHTML = renderAttendance(); startLiveAttendanceClock(); break;
         case 'finance': main.innerHTML = renderFinance(); initFinanceChart(); break;
         case 'reports': main.innerHTML = renderReports(); initReportChart(); break;
         case 'schedules': main.innerHTML = renderSchedules(); break;
@@ -1189,25 +1239,81 @@
     // VIEW 3: ATTENDANCE (Smart Session + QR Simulator + Coach Honor)
     // =========================================================================
     function renderAttendance() {
-      const session = state.sessions.find(s => s.id === state.selectedSessionId) || state.sessions[0];
+      const todayISO = getTodayISO();
+      const sortedSessions = [...state.sessions].sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+      const session = sortedSessions.find(s => s.id === state.selectedSessionId) || sortedSessions[0];
+      if (!session.timestamps) session.timestamps = {};
       const coach = getCoach(session.coachId);
       const groupAthletes = state.athletes.filter(a => a.group === session.group);
       const coachHonorTotal = state.sessions.reduce((sum, s) => sum + (s.coachPresent ? getCoach(s.coachId).honorPerSession : 0), 0);
 
+      let cntHadir = 0, cntIzin = 0, cntSakit = 0, cntAlpa = 0;
+      groupAthletes.forEach(a => {
+        const st = session.records[a.id] || 'Alpa';
+        if (st === 'Hadir') cntHadir++;
+        else if (st === 'Izin') cntIzin++;
+        else if (st === 'Sakit') cntSakit++;
+        else cntAlpa++;
+      });
+      const pct = groupAthletes.length > 0 ? Math.round((cntHadir / groupAthletes.length) * 100) : 0;
+
       return `
         <div class="space-y-5">
+          <!-- Real-Time Date & Clock Banner -->
+          <div class="rounded-2xl bg-gradient-to-r from-slate-900 via-blue-950 to-cyan-900 text-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              </div>
+              <div>
+                <div class="text-[10px] uppercase tracking-wider font-bold text-cyan-300">Absensi Real-Time Aktif</div>
+                <div id="liveClockDate" class="text-sm font-bold">${formatIndoDate(todayISO)}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-3">
+              <div id="liveClockTime" class="font-mono text-xl sm:text-2xl font-bold tracking-wider text-emerald-300">${getNowTimeHMS()} WIB</div>
+              <button onclick="openNewSessionModal(true)" class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition shrink-0">
+                <i data-lucide="zap" class="w-3.5 h-3.5"></i> Sesi Hari Ini
+              </button>
+            </div>
+          </div>
+
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div class="flex flex-wrap gap-2">
               <select onchange="state.selectedSessionId=this.value; render()" class="px-3 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                ${state.sessions.map(s => `<option value="${s.id}" ${s.id === session.id ? 'selected' : ''}>${s.date} • ${escapeHtml(getGroup(s.group).name)} (${s.time})</option>`).join('')}
+                ${sortedSessions.map(s => `<option value="${s.id}" ${s.id === session.id ? 'selected' : ''}>${s.date === todayISO ? '[HARI INI] ' : ''}${s.date} • ${escapeHtml(getGroup(s.group).name)} (${s.time})</option>`).join('')}
               </select>
               <button onclick="openQRScanModal('${session.id}')" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5">
-                <i data-lucide="scan-line" class="w-4 h-4"></i> Simulasi Scan QR
+                <i data-lucide="scan-line" class="w-4 h-4"></i> Scan QR Real-Time
               </button>
             </div>
-            <button onclick="openNewSessionModal()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
+            <button onclick="openNewSessionModal(false)" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
               <i data-lucide="plus" class="w-4 h-4"></i> Buat Sesi Baru
             </button>
+          </div>
+
+          <!-- Live Counters -->
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+              <div class="text-[11px] text-slate-500">Hadir</div>
+              <div class="text-xl font-bold text-emerald-600">${cntHadir}</div>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+              <div class="text-[11px] text-slate-500">Izin</div>
+              <div class="text-xl font-bold text-amber-600">${cntIzin}</div>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+              <div class="text-[11px] text-slate-500">Sakit</div>
+              <div class="text-xl font-bold text-sky-600">${cntSakit}</div>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+              <div class="text-[11px] text-slate-500">Alpa</div>
+              <div class="text-xl font-bold text-rose-600">${cntAlpa}</div>
+            </div>
+            <div class="col-span-2 sm:col-span-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+              <div class="text-[11px] text-slate-500">Tingkat Hadir</div>
+              <div class="text-xl font-bold text-blue-600">${pct}%</div>
+            </div>
           </div>
 
           <div class="grid md:grid-cols-3 gap-4">
@@ -1216,9 +1322,9 @@
                 <div>
                   <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600">${escapeHtml(session.pool)}</span>
                   <h3 class="font-bold text-base mt-0.5">${escapeHtml(session.topic)}</h3>
-                  <p class="text-xs text-slate-500">${escapeHtml(session.date)} • ${escapeHtml(session.time)} • Pelatih: <strong class="text-slate-700 dark:text-slate-200">${escapeHtml(coach.name)}</strong></p>
+                  <p class="text-xs text-slate-500">${formatIndoDate(session.date)} • ${escapeHtml(session.time)} • Pelatih: <strong class="text-slate-700 dark:text-slate-200">${escapeHtml(coach.name)}</strong></p>
                 </div>
-                <div class="flex gap-2">
+                <div class="flex flex-wrap gap-2">
                   <button onclick="markAllAttendance('${session.id}', 'Hadir')" class="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold">Semua Hadir</button>
                   <button onclick="toggleCoachPresent('${session.id}')" class="px-3 py-1.5 rounded-lg border text-xs font-semibold ${session.coachPresent ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950 dark:text-blue-300' : 'border-slate-200 dark:border-slate-700'}">
                     Pelatih: ${session.coachPresent ? 'Hadir ✓' : 'Absen'}
@@ -1227,15 +1333,19 @@
               </div>
 
               <div class="space-y-2.5">
-                ${groupAthletes.map(a => {
+                ${groupAthletes.length ? groupAthletes.map(a => {
                   const st = session.records[a.id] || 'Alpa';
+                  const ts = session.timestamps[a.id] || '';
                   return `
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                       <div class="flex items-center gap-3">
-                        <div class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-xs flex items-center justify-center">${initials(a.name)}</div>
+                        <div class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-xs flex items-center justify-center shrink-0">${initials(a.name)}</div>
                         <div>
                           <div class="text-xs font-semibold">${escapeHtml(a.name)}</div>
-                          <div class="text-[11px] text-slate-400">${escapeHtml(a.nis)}</div>
+                          <div class="text-[11px] text-slate-400 flex items-center gap-2">
+                            <span>${escapeHtml(a.nis)}</span>
+                            ${ts ? `<span class="text-emerald-600 dark:text-emerald-400 font-mono">• Tercatat ${escapeHtml(ts)}</span>` : ''}
+                          </div>
                         </div>
                       </div>
                       <div class="flex items-center gap-1">
@@ -1246,7 +1356,7 @@
                         `).join('')}
                       </div>
                     </div>`;
-                }).join('')}
+                }).join('') : `<div class="py-8 text-center text-xs text-slate-400">Belum ada atlet di kelompok ini.</div>`}
               </div>
             </div>
 
@@ -1272,6 +1382,8 @@
       const s = state.sessions.find(x => x.id === sessionId);
       if (s) {
         s.records[athleteId] = status;
+        if (!s.timestamps) s.timestamps = {};
+        s.timestamps[athleteId] = getNowTimeHMS() + ' WIB';
         saveState();
         render();
       }
@@ -1280,9 +1392,14 @@
     function markAllAttendance(sessionId, status) {
       const s = state.sessions.find(x => x.id === sessionId);
       if (!s) return;
-      state.athletes.filter(a => a.group === s.group).forEach(a => { s.records[a.id] = status; });
+      if (!s.timestamps) s.timestamps = {};
+      const now = getNowTimeHMS() + ' WIB';
+      state.athletes.filter(a => a.group === s.group).forEach(a => {
+        s.records[a.id] = status;
+        s.timestamps[a.id] = now;
+      });
       saveState();
-      showToast('Seluruh atlet pada sesi ini ditandai Hadir.');
+      showToast(`Semua atlet ditandai ${status} pada pukul ${now}.`);
       render();
     }
 
@@ -1294,10 +1411,12 @@
       render();
     }
 
-    function openNewSessionModal() {
+    function openNewSessionModal(isQuickToday = false) {
+      const todayISO = getTodayISO();
+      const nowHM = getNowTimeHM();
       openModal(`
         <div class="flex items-center justify-between mb-4">
-          <h3 class="font-bold text-base">Buka Sesi Latihan Baru</h3>
+          <h3 class="font-bold text-base">${isQuickToday ? 'Buka Sesi Absensi Hari Ini' : 'Buka Sesi Latihan Baru'}</h3>
           <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"><i data-lucide="x" class="w-4 h-4"></i></button>
         </div>
         <form onsubmit="createSessionForm(event)" class="space-y-3 text-xs">
@@ -1308,8 +1427,8 @@
             </select>
           </div>
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block font-semibold mb-1">Tanggal</label><input type="date" name="date" value="2026-12-17" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" /></div>
-            <div><label class="block font-semibold mb-1">Jam</label><input type="time" name="time" value="16:00" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" /></div>
+            <div><label class="block font-semibold mb-1">Tanggal (Otomatis Terbaru)</label><input type="date" name="date" value="${todayISO}" required class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" /></div>
+            <div><label class="block font-semibold mb-1">Jam Mulai</label><input type="time" name="time" value="${nowHM}" required class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" /></div>
           </div>
           <div>
             <label class="block font-semibold mb-1">Pelatih Bertugas</label>
@@ -1317,7 +1436,7 @@
               ${state.coaches.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('')}
             </select>
           </div>
-          <div><label class="block font-semibold mb-1">Materi / Topik Latihan</label><input name="topic" required placeholder="Contoh: Daya Tahan 400m & Start" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" /></div>
+          <div><label class="block font-semibold mb-1">Materi / Topik Latihan</label><input name="topic" required value="${isQuickToday ? 'Latihan Rutin Harian' : ''}" placeholder="Contoh: Daya Tahan 400m & Start" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" /></div>
           <div><label class="block font-semibold mb-1">Lokasi Kolam</label><input name="pool" value="Kolam Selayang • Lintasan 1-3" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" /></div>
           <div class="flex justify-end gap-2 pt-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold">Batal</button>
@@ -1332,13 +1451,18 @@
       const fd = Object.fromEntries(new FormData(e.target).entries());
       const id = 'SES-' + String(state.sessions.length + 1).padStart(3, '0');
       const records = {};
-      state.athletes.filter(a => a.group === fd.group).forEach(a => { records[a.id] = 'Hadir'; });
-      state.sessions.unshift({ id, ...fd, coachPresent: true, records });
+      const timestamps = {};
+      const now = getNowTimeHMS() + ' WIB';
+      state.athletes.filter(a => a.group === fd.group).forEach(a => {
+        records[a.id] = 'Hadir';
+        timestamps[a.id] = now;
+      });
+      state.sessions.unshift({ id, ...fd, coachPresent: true, records, timestamps });
       state.selectedSessionId = id;
       state.activeView = 'attendance';
       saveState();
       closeModal();
-      showToast('Sesi latihan baru dibuka & siap absensi.');
+      showToast(`Sesi latihan tanggal ${fd.date} berhasil dibuka!`);
       render();
     }
 
@@ -1408,6 +1532,7 @@
             </div>
             <div class="flex flex-wrap gap-2">
               ${state.role !== 'athlete' ? `
+                <button onclick="openIndividualReceiptFormModal()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="file-plus-2" class="w-3.5 h-3.5"></i> Buat Kwitansi Individu</button>
                 <button onclick="generateMonthlyInvoices()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Generate SPP</button>
                 <button onclick="openAddExpenseModal()" class="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5"><i data-lucide="minus-circle" class="w-3.5 h-3.5 text-rose-500"></i> Catat Pengeluaran</button>
               ` : ''}
@@ -1549,35 +1674,260 @@
       render();
     }
 
+    function buildReceiptShareText(inv) {
+      const a = getAthlete(inv.athleteId);
+      const payer = inv.payerName || (a ? `${a.parentName} (Atlet: ${a.name})` : '-');
+      return [
+        `*KWITANSI PEMBAYARAN RESMI*`,
+        `${state.clubs[state.tenant].name}`,
+        `--------------------------------`,
+        `No. Kwitansi : ${inv.receiptNo || 'DRAFT'}`,
+        `Diterima dari: ${payer}`,
+        `Pembayaran   : ${inv.title}`,
+        `Nominal      : *${formatRp(inv.amount)}*`,
+        `Metode       : ${inv.method || '-'}`,
+        `Tanggal      : ${inv.paidAt || getTodayISO()}`,
+        inv.notes ? `Catatan      : ${inv.notes}` : '',
+        `Status       : *LUNAS ✓*`,
+        `--------------------------------`,
+        `Terima kasih atas kepercayaannya.`
+      ].filter(Boolean).join('\n');
+    }
+
+    function openIndividualReceiptFormModal() {
+      const todayISO = getTodayISO();
+      openModal(`
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="font-bold text-base">Buat Kwitansi Individu</h3>
+            <p class="text-[11px] text-slate-500">Buat bukti bayar perorangan siap kirim via WhatsApp / PNG / PDF</p>
+          </div>
+          <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <form onsubmit="saveIndividualReceipt(event)" class="space-y-3 text-xs">
+          <div>
+            <label class="block font-semibold mb-1">Pilih Atlet / Siswa</label>
+            <select name="athleteId" onchange="const a=getAthlete(this.value); if(a){this.form.payerName.value=a.parentName+' (Atlet: '+a.name+')'; this.form.payerPhone.value=a.phone; this.form.amount.value=getGroup(a.group).spp;}" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+              <option value="">-- Pilih Atlet (atau isi manual di bawah) --</option>
+              ${state.athletes.map(a => `<option value="${a.id}">${escapeHtml(a.nis)} — ${escapeHtml(a.name)} (${escapeHtml(getGroup(a.group).name.split(' (')[0])})</option>`).join('')}
+            </select>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-semibold mb-1">Nama Pembayar (Diterima dari) *</label>
+              <input name="payerName" required placeholder="Nama Orang Tua / Siswa" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" />
+            </div>
+            <div>
+              <label class="block font-semibold mb-1">No. WhatsApp Penerima *</label>
+              <input name="payerPhone" required placeholder="0812xxxxxxxx" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" />
+            </div>
+          </div>
+          <div>
+            <label class="block font-semibold mb-1">Untuk Pembayaran *</label>
+            <input name="title" required placeholder="Contoh: SPP Desember 2026 / Pendaftaran / Baju Renang" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block font-semibold mb-1">Nominal (Rp) *</label>
+              <input name="amount" type="number" min="1000" required placeholder="450000" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" />
+            </div>
+            <div>
+              <label class="block font-semibold mb-1">Tanggal Bayar *</label>
+              <input name="paidAt" type="date" value="${todayISO}" required class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" />
+            </div>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-semibold mb-1">Metode Pembayaran</label>
+              <select name="method" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                <option value="QRIS">QRIS</option>
+                <option value="Transfer Bank">Transfer Bank</option>
+                <option value="Virtual Account">Virtual Account</option>
+                <option value="Tunai">Tunai</option>
+              </select>
+            </div>
+            <div>
+              <label class="block font-semibold mb-1">Catatan (Opsional)</label>
+              <input name="notes" placeholder="Lunas tahap 1 / dll." class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent" />
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-3">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold">Batal</button>
+            <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Terbitkan & Bagikan Kwitansi</button>
+          </div>
+        </form>
+      `, 'max-w-lg');
+    }
+
+    function saveIndividualReceipt(e) {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      const nowYM = fd.paidAt ? fd.paidAt.slice(0, 7).replace('-', '') : '202612';
+      const seq = String(state.invoices.filter(x => x.receiptNo).length + 1).padStart(3, '0');
+      const id = 'INV-' + (1000 + state.invoices.length + 1);
+      const newInv = {
+        id,
+        receiptNo: `KWT/SSM/${nowYM}/${seq}`,
+        athleteId: fd.athleteId || '',
+        payerName: fd.payerName.trim(),
+        payerPhone: fd.payerPhone.trim(),
+        title: fd.title.trim(),
+        amount: Number(fd.amount),
+        dueDate: fd.paidAt,
+        paidAt: fd.paidAt,
+        method: fd.method,
+        notes: (fd.notes || '').trim(),
+        status: 'Lunas'
+      };
+      state.invoices.unshift(newInv);
+      saveState();
+      render();
+      showToast('Kwitansi individu berhasil diterbitkan!');
+      openReceiptModal(id);
+    }
+
     function openReceiptModal(invId) {
       const inv = state.invoices.find(i => i.id === invId);
+      if (!inv) return;
       const a = getAthlete(inv.athleteId);
+      const payer = inv.payerName || (a ? `${a.parentName} (Atlet: ${a.name})` : '-');
+      const phoneRaw = inv.payerPhone || (a ? a.phone : '');
+      const phoneWA = phoneRaw.replace(/\D/g, '').replace(/^0/, '62');
+      const shareText = buildReceiptShareText(inv);
+
       openModal(`
         <div class="space-y-4">
-          <div class="flex items-start justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
-            <div>
-              <div class="font-bold text-base text-blue-600">${escapeHtml(state.clubs[state.tenant].name)}</div>
-              <div class="text-[11px] text-slate-500">Kuitansi Pembayaran Resmi</div>
+          <div class="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+            <div class="bg-gradient-to-r from-blue-700 to-cyan-600 text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div>
+                <div class="text-[10px] uppercase tracking-widest text-cyan-100 font-semibold">Kwitansi Resmi • Perorangan</div>
+                <div class="font-bold text-base">${escapeHtml(state.clubs[state.tenant].name)}</div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-[11px] font-mono font-bold">${escapeHtml(inv.receiptNo || 'DRAFT')}</div>
+                <span class="inline-block mt-1 px-2 py-0.5 rounded-full bg-emerald-400/25 border border-emerald-200/50 text-[10px] font-bold">LUNAS ✓</span>
+              </div>
             </div>
-            <div class="text-right">
-              <div class="text-xs font-mono font-bold">${escapeHtml(inv.receiptNo || 'DRAFT')}</div>
-              <div class="text-[11px] text-emerald-600 font-semibold">LUNAS ✓</div>
+            <div class="p-5 bg-white dark:bg-slate-900 text-xs space-y-2.5">
+              <div class="flex justify-between gap-3"><span class="text-slate-500">Diterima dari</span><span class="font-semibold text-right">${escapeHtml(payer)}</span></div>
+              ${a ? `<div class="flex justify-between gap-3"><span class="text-slate-500">NIS / Kelas</span><span class="font-medium text-right">${escapeHtml(a.nis)} • ${escapeHtml(getGroup(a.group).name.split(' (')[0])}</span></div>` : ''}
+              <div class="flex justify-between gap-3"><span class="text-slate-500">Untuk Pembayaran</span><span class="font-semibold text-right">${escapeHtml(inv.title)}</span></div>
+              <div class="flex justify-between gap-3"><span class="text-slate-500">Metode / Tanggal</span><span class="font-semibold text-right">${escapeHtml(inv.method || '-')} • ${formatIndoDate(inv.paidAt)}</span></div>
+              ${inv.notes ? `<div class="flex justify-between gap-3"><span class="text-slate-500">Catatan</span><span class="text-right">${escapeHtml(inv.notes)}</span></div>` : ''}
+              <div class="flex justify-between items-center pt-3 mt-3 border-t border-dashed border-slate-200 dark:border-slate-700 text-base font-bold">
+                <span>Total Dibayar</span><span class="text-blue-600">${formatRp(inv.amount)}</span>
+              </div>
             </div>
           </div>
-          <div class="text-xs space-y-2">
-            <div class="flex justify-between"><span class="text-slate-500">Diterima dari</span><span class="font-semibold">${a ? escapeHtml(a.parentName + ' (Atlet: ' + a.name + ')') : '-'}</span></div>
-            <div class="flex justify-between"><span class="text-slate-500">Untuk Pembayaran</span><span class="font-semibold">${escapeHtml(inv.title)}</span></div>
-            <div class="flex justify-between"><span class="text-slate-500">Metode / Tanggal</span><span class="font-semibold">${escapeHtml(inv.method)} • ${escapeHtml(inv.paidAt)}</span></div>
-            <div class="flex justify-between pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 text-base font-bold">
-              <span>Total Dibayar</span><span class="text-blue-600">${formatRp(inv.amount)}</span>
+
+          <div class="flex flex-wrap justify-between gap-2 pt-1 no-print">
+            <div class="flex flex-wrap gap-2">
+              <a href="https://wa.me/${phoneWA}?text=${encodeURIComponent(shareText)}" target="_blank" rel="noopener" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5">
+                <i data-lucide="message-circle" class="w-4 h-4"></i> Bagikan WA
+              </a>
+              <button onclick="copyText(buildReceiptShareText(state.invoices.find(x=>x.id==='${inv.id}')))" class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i> Salin
+              </button>
+              <button onclick="downloadReceiptPNG('${inv.id}')" class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5">
+                <i data-lucide="download" class="w-3.5 h-3.5 text-blue-600"></i> Unduh PNG
+              </button>
             </div>
-          </div>
-          <div class="flex justify-end gap-2 pt-3 no-print">
-            <button onclick="window.print()" class="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="printer" class="w-4 h-4"></i> Cetak / Simpan PDF</button>
-            <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold">Tutup</button>
+            <div class="flex gap-2">
+              <button onclick="window.print()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="printer" class="w-4 h-4"></i> PDF</button>
+              <button onclick="closeModal()" class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold">Tutup</button>
+            </div>
           </div>
         </div>
-      `, 'max-w-md');
+      `, 'max-w-lg');
+    }
+
+    function downloadReceiptPNG(invId) {
+      const inv = state.invoices.find(i => i.id === invId);
+      if (!inv) return;
+      const a = getAthlete(inv.athleteId);
+      const payer = inv.payerName || (a ? `${a.parentName} (Atlet: ${a.name})` : '-');
+
+      const w = 840, h = 520;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+
+      // White card bg
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+
+      // Header band
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0, '#1d4ed8');
+      grad.addColorStop(1, '#0891b2');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, 120);
+
+      ctx.fillStyle = '#cffafe';
+      ctx.font = 'bold 16px Inter, sans-serif';
+      ctx.fillText('KWITANSI PEMBAYARAN RESMI • PERORANGAN', 44, 48);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 28px Inter, sans-serif';
+      ctx.fillText(state.clubs[state.tenant].name, 44, 86);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText(inv.receiptNo || 'DRAFT', w - 44, 54);
+      ctx.fillStyle = '#6ee7b7';
+      ctx.font = 'bold 18px Inter, sans-serif';
+      ctx.fillText('STATUS: LUNAS ✓', w - 44, 84);
+      ctx.textAlign = 'left';
+
+      // Rows
+      const rows = [
+        ['Diterima dari', payer],
+        ['Untuk Pembayaran', inv.title],
+        ['Metode Bayar', inv.method || '-'],
+        ['Tanggal Bayar', formatIndoDate(inv.paidAt)],
+        ['Catatan', inv.notes || '-']
+      ];
+      let y = 178;
+      rows.forEach(([label, val]) => {
+        ctx.fillStyle = '#64748b';
+        ctx.font = '18px Inter, sans-serif';
+        ctx.fillText(label, 44, y);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 18px Inter, sans-serif';
+        ctx.fillText(String(val).slice(0, 44), 260, y);
+        y += 42;
+      });
+
+      // Divider & Total
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(44, y + 4);
+      ctx.lineTo(w - 44, y + 4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 24px Inter, sans-serif';
+      ctx.fillText('TOTAL DIBAYAR', 44, y + 50);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.font = 'bold 34px Inter, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(formatRp(inv.amount), w - 44, y + 52);
+      ctx.textAlign = 'left';
+
+      // Footer
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '14px Inter, sans-serif';
+      ctx.fillText('Bukti pembayaran digital sah diterbitkan oleh sistem Superior Swimming Management.', 44, h - 28);
+
+      const link = document.createElement('a');
+      link.download = `Kwitansi_${(inv.receiptNo || inv.id).replace(/[^\w-]/g, '_')}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      showToast('Gambar kwitansi PNG berhasil diunduh!');
     }
 
     function openWhatsAppModal(invId) {
